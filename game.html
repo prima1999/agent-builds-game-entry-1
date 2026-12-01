@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comet Dodge — built by an AI agent from one prompt</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: #070312;
+    overflow: hidden;
+    font-family: "DejaVu Sans", "Liberation Sans", sans-serif;
+  }
+  #wrap {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(ellipse at 50% 30%, #1a0b38 0%, #070312 70%);
+  }
+  canvas {
+    height: 100vh;
+    max-width: 100vw;
+    aspect-ratio: 9 / 16;
+    display: block;
+    box-shadow: 0 0 60px rgba(150, 80, 255, 0.35);
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="540" height="960"></canvas></div>
+<script>
+"use strict";
+
+// Comet Dodge: steer the rocket, dodge the rocks, grab the stars.
+// One prompt, one file, no network, no libraries. Arrow keys or mouse.
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width;
+const H = canvas.height;
+
+const ship = {
+  x: W / 2,
+  y: H - 130,
+  r: 26,
+  speed: 9,
+  tilt: 0,
+  invuln: 0,
+};
+
+let comets = [];
+let stars = [];
+let sparks = [];
+let score = 0;
+let lives = 3;
+let level = 1;
+let elapsed = 0;
+let best = 0;
+let state = "ready";
+let frame = 0;
+let spawnTimer = 0;
+let starTimer = 0;
+let shake = 0;
+let keys = {};
+
+function rand(a, b) {
+  return a + Math.random() * (b - a);
+}
+
+function pick(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function resetGame() {
+  comets = [];
+  stars = [];
+  sparks = [];
+  score = 0;
+  lives = 3;
+  level = 1;
+  elapsed = 0;
+  ship.x = W / 2;
+  ship.invuln = 0;
+  state = "playing";
+}
+
+function spawnComet() {
+  const big = Math.random() < 0.22;
+  comets.push({
+    x: rand(30, W - 30),
+    y: -40,
+    r: big ? rand(30, 40) : rand(16, 26),
+    vy: rand(3.2, 4.6) + level * 0.45,
+    vx: rand(-1.2, 1.2),
+    spin: rand(-0.06, 0.06),
+    rot: rand(0, Math.PI * 2),
+    crags: [rand(0.75, 1), rand(0.75, 1), rand(0.75, 1), rand(0.75, 1),
+            rand(0.75, 1), rand(0.75, 1), rand(0.75, 1), rand(0.75, 1)],
+  });
+}
+
+function spawnStar() {
+  stars.push({
+    x: rand(30, W - 30),
+    y: -30,
+    r: 15,
+    vy: 3.4 + level * 0.3,
+    tw: rand(0, Math.PI * 2),
+  });
+}
+
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, Math.PI * 2);
+    const sp = rand(1, 5);
+    sparks.push({
+      x: x,
+      y: y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp,
+      life: rand(14, 30),
+      color: color,
+    });
+  }
+}
+
+function update() {
+  frame++;
+  if (state !== "playing") {
+    return;
+  }
+  elapsed += 1 / 60;
+  level = 1 + Math.floor(elapsed / 10);
+
+  if (keys["ArrowLeft"] || keys["a"]) {
+    ship.x -= ship.speed;
+    ship.tilt = -0.22;
+  } else if (keys["ArrowRight"] || keys["d"]) {
+    ship.x += ship.speed;
+    ship.tilt = 0.22;
+  } else {
+    ship.tilt *= 0.85;
+  }
+  ship.x = Math.max(ship.r, Math.min(W - ship.r, ship.x));
+  if (ship.invuln > 0) {
+    ship.invuln--;
+  }
+
+  spawnTimer--;
+  if (spawnTimer <= 0) {
+    spawnComet();
+    spawnTimer = Math.max(14, 46 - level * 4);
+  }
+  starTimer--;
+  if (starTimer <= 0) {
+    spawnStar();
+    starTimer = Math.floor(rand(90, 180));
+  }
+
+  for (const c of comets) {
+    c.y += c.vy;
+    c.x += c.vx;
+    c.rot += c.spin;
+    if (c.x < c.r || c.x > W - c.r) {
+      c.vx *= -1;
+    }
+    if (c.y - c.r > H + 40 && ship.invuln === 0) {
+      score += 1;
+    }
+  }
+  comets = comets.filter((c) => c.y - c.r < H + 60);
+
+  for (const s of stars) {
+    s.y += s.vy;
+    s.tw += 0.12;
+    const dx = s.x - ship.x;
+    const dy = s.y - ship.y;
+    if (dx * dx + dy * dy < (s.r + ship.r) * (s.r + ship.r)) {
+      score += 10;
+      burst(s.x, s.y, "#ffd94d", 14);
+      s.y = H + 999;
+    }
+  }
+  stars = stars.filter((s) => s.y < H + 60);
+
+  for (const c of comets) {
+    const dx = c.x - ship.x;
+    const dy = c.y - ship.y;
+    const hit = c.r + ship.r - 8;
+    if (ship.invuln === 0 && dx * dx + dy * dy < hit * hit) {
+      lives--;
+      shake = 18;
+      burst(ship.x, ship.y, "#ff5a5a", 26);
+      burst(c.x, c.y, "#ff9a3d", 18);
+      comets.splice(comets.indexOf(c), 1);
+      ship.invuln = 90;
+      if (lives <= 0) {
+        state = "over";
+        best = Math.max(best, score);
+        burst(ship.x, ship.y, "#ffffff", 40);
+      }
+      break;
+    }
+  }
+
+  for (const p of sparks) {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.08;
+    p.life--;
+  }
+  sparks = sparks.filter((p) => p.life > 0);
+  if (shake > 0) {
+    shake--;
+  }
+}
+
+function drawComet(c) {
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.rotate(c.rot);
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const r = c.r * c.crags[i];
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) {
+      ctx.moveTo(px, py);
+    } else {
+      ctx.lineTo(px, py);
+    }
+  }
+  ctx.closePath();
+  const g = ctx.createRadialGradient(-c.r * 0.3, -c.r * 0.3, c.r * 0.2, 0, 0, c.r);
+  g.addColorStop(0, "#ffb37a");
+  g.addColorStop(0.55, "#e2603a");
+  g.addColorStop(1, "#7a2413");
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 200, 150, 0.5)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = "rgba(60, 10, 0, 0.55)";
+  ctx.beginPath();
+  ctx.arc(-c.r * 0.3, c.r * 0.1, c.r * 0.22, 0, Math.PI * 2);
+  ctx.arc(c.r * 0.35, -c.r * 0.25, c.r * 0.16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawStar(s) {
+  const pulse = 0.75 + Math.sin(s.tw) * 0.25;
+  ctx.save();
+  ctx.translate(s.x, s.y);
+  ctx.rotate(s.tw * 0.4);
+  ctx.scale(pulse, pulse);
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    const r = i % 2 === 0 ? s.r : s.r * 0.45;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) {
+      ctx.moveTo(px, py);
+    } else {
+      ctx.lineTo(px, py);
+    }
+  }
+  ctx.closePath();
+  ctx.fillStyle = "#ffd94d";
+  ctx.shadowColor = "#ffbf00";
+  ctx.shadowBlur = 18;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawShip() {
+  if (ship.invuln > 0 && Math.floor(frame / 4) % 2 === 0) {
+    return;
+  }
+  ctx.save();
+  ctx.translate(ship.x, ship.y);
+  ctx.rotate(ship.tilt);
+  const flame = 16 + Math.sin(frame * 0.55) * 7;
+  const fg = ctx.createLinearGradient(0, 14, 0, 14 + flame + 16);
+  fg.addColorStop(0, "#ffe27a");
+  fg.addColorStop(0.5, "#ff8a3d");
+  fg.addColorStop(1, "rgba(255, 60, 60, 0)");
+  ctx.fillStyle = fg;
+  ctx.beginPath();
+  ctx.moveTo(-9, 14);
+  ctx.lineTo(0, 14 + flame + 14);
+  ctx.lineTo(9, 14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(0, -30);
+  ctx.quadraticCurveTo(20, -6, 14, 18);
+  ctx.lineTo(-14, 18);
+  ctx.quadraticCurveTo(-20, -6, 0, -30);
+  ctx.closePath();
+  const bg = ctx.createLinearGradient(0, -30, 0, 18);
+  bg.addColorStop(0, "#eaf6ff");
+  bg.addColorStop(0.6, "#7ec8ff");
+  bg.addColorStop(1, "#2b7de0");
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.8)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = "#123a6b";
+  ctx.beginPath();
+  ctx.ellipse(0, -8, 8, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#bfe9ff";
+  ctx.beginPath();
+  ctx.ellipse(-2, -11, 3.5, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#ff5a5a";
+  ctx.beginPath();
+  ctx.moveTo(-14, 6);
+  ctx.lineTo(-26, 20);
+  ctx.lineTo(-14, 18);
+  ctx.closePath();
+  ctx.moveTo(14, 6);
+  ctx.lineTo(26, 20);
+  ctx.lineTo(14, 18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBackground() {
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, "#0d0424");
+  bg.addColorStop(0.6, "#150838");
+  bg.addColorStop(1, "#070312");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.75)";
+  for (let i = 0; i < 70; i++) {
+    const sx = (i * 97.3 + 31) % W;
+    const sy = (i * 173.7 + 57 + frame * (0.4 + (i % 3) * 0.3)) % H;
+    const tw = 0.35 + 0.3 * Math.sin(frame * 0.05 + i);
+    ctx.globalAlpha = Math.max(0.12, tw);
+    const r = (i % 5 === 0) ? 2.4 : 1.3;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawHud() {
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 34px 'DejaVu Sans', sans-serif";
+  ctx.fillText("SCORE " + score, 22, 20);
+  ctx.font = "bold 24px 'DejaVu Sans', sans-serif";
+  ctx.fillStyle = "#b79cff";
+  ctx.fillText("LEVEL " + level, 22, 64);
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#ff7a7a";
+  ctx.font = "bold 30px 'DejaVu Sans', sans-serif";
+  let hearts = "";
+  for (let i = 0; i < 3; i++) {
+    hearts += i < lives ? "♥ " : "♡ ";
+  }
+  ctx.fillText(hearts, W - 22, 20);
+  if (best > 0) {
+    ctx.fillStyle = "#8f8fb0";
+    ctx.font = "bold 20px 'DejaVu Sans', sans-serif";
+    ctx.fillText("BEST " + best, W - 22, 62);
+  }
+}
+
+function drawCenter(title, lines, accent) {
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(7, 3, 18, 0.72)";
+  ctx.fillRect(0, H / 2 - 190, W, 380);
+  ctx.fillStyle = accent;
+  ctx.font = "bold 64px 'DejaVu Sans', sans-serif";
+  ctx.fillText(title, W / 2, H / 2 - 96);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "28px 'DejaVu Sans', sans-serif";
+  lines.forEach((line, i) => {
+    ctx.fillText(line, W / 2, H / 2 - 10 + i * 44);
+  });
+  ctx.restore();
+}
+
+function draw() {
+  ctx.save();
+  if (shake > 0) {
+    ctx.translate(rand(-shake, shake) * 0.5, rand(-shake, shake) * 0.5);
+  }
+  drawBackground();
+  for (const s of stars) {
+    drawStar(s);
+  }
+  for (const c of comets) {
+    drawComet(c);
+  }
+  for (const p of sparks) {
+    ctx.globalAlpha = Math.max(0, p.life / 30);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  if (state !== "over") {
+    drawShip();
+  }
+  drawHud();
+  if (state === "ready") {
+    drawCenter("COMET DODGE", [
+      "Dodge the comets. Grab the stars.",
+      "Steer with ← → or your mouse.",
+      "",
+      "Press any key to launch",
+    ], "#ffd94d");
+  } else if (state === "over") {
+    drawCenter("GAME OVER", [
+      "Final score: " + score,
+      "Best: " + best,
+      "",
+      "Press R to fly again",
+    ], "#ff5a5a");
+  }
+  ctx.restore();
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function startIfReady() {
+  if (state === "ready") {
+    resetGame();
+  } else if (state === "over") {
+    resetGame();
+  }
+}
+
+window.addEventListener("keydown", (e) => {
+  keys[e.key] = true;
+  if (e.key === "r" || e.key === "R") {
+    if (state === "over") {
+      resetGame();
+    }
+  } else {
+    startIfReady();
+  }
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault();
+  }
+});
+window.addEventListener("keyup", (e) => {
+  keys[e.key] = false;
+});
+canvas.addEventListener("pointermove", (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left) * (W / rect.width);
+  ship.x = Math.max(ship.r, Math.min(W - ship.r, x));
+  startIfReady();
+});
+canvas.addEventListener("pointerdown", () => {
+  startIfReady();
+});
+
+loop();
+</script>
+</body>
+</html>
